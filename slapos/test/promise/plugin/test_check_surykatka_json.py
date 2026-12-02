@@ -1593,3 +1593,246 @@ class TestCheckSurykatkaJSONHttpQueryElapsedTime(CheckSurykatkaJSONMixin):
       "elapsed_time: ERROR No entry with total_seconds found. If the error "
       "persist, please update surykatka"
     )
+
+
+class TestCheckSurykatkaJSONHttpQueryMinimumHttpProtocol(
+    CheckSurykatkaJSONMixin):
+  def setUp(self):
+    super().setUp()
+    header_dict = {"Vary": "Accept-Encoding"}
+    self.writeSurykatkaJson({
+      "http_query": [
+        {
+          "ip": "127.0.0.1",
+          "status_code": 200,
+          "url": "https://www.http11.com/",
+          "http_version": "1.1",
+          "http3": None,
+        },
+        {
+          "ip": "127.0.0.1",
+          "status_code": 200,
+          "url": "https://www.http2.com/",
+          "http_version": "2",
+          "http3": None,
+        },
+        {
+          "ip": "127.0.0.1",
+          "status_code": 200,
+          "url": "https://www.http3.com/",
+          "http_header_dict": header_dict,
+          "total_seconds": 0.1,
+          "http_version": "2",
+          "http3": {
+            "status_code": 200,
+            "http_header_dict": header_dict,
+            "total_seconds": 0.2,
+          },
+        },
+        {
+          "ip": "127.0.0.2",
+          "status_code": 200,
+          "url": "https://www.http3.com/",
+          "http_header_dict": header_dict,
+          "total_seconds": 0.1,
+          "http_version": "2",
+          "http3": {
+            "status_code": 200,
+            "http_header_dict": {},
+            "total_seconds": 6,
+          },
+        },
+        {
+          "ip": "127.0.0.1",
+          "status_code": 200,
+          "url": "https://www.http3error.com/",
+          "total_seconds": 0.1,
+          "http_version": "2",
+          "http3": {
+            "status_code": 523,
+            "http_header_dict": {},
+            "total_seconds": 0,
+          },
+        },
+        {
+          "ip": "127.0.0.1",
+          "status_code": 200,
+          "url": "https://www.oldsurykatka.com/",
+        },
+      ],
+    })
+
+  def writeSurykatkaPromise(self, d):
+    d.setdefault('enabled-sense-list', 'http_query')
+    d.update(**{
+        'report': 'http_query',
+        'json-file': self.json_file,
+        'status-code': '200',
+    })
+    super().writeSurykatkaPromise(d)
+
+  def test_default(self):
+    self.writeSurykatkaPromise({'url': 'https://www.http11.com/'})
+    self.runAndAssertPassedMessage(
+      "https://www.http11.com/ : "
+      "http_query: OK IP 127.0.0.1 status_code 200"
+    )
+
+  def test_http11(self):
+    self.writeSurykatkaPromise({
+      'url': 'https://www.oldsurykatka.com/',
+      'minimum-http-protocol': 'http1.1',
+    })
+    self.runAndAssertPassedMessage(
+      "https://www.oldsurykatka.com/ : "
+      "http_query: OK IP 127.0.0.1 status_code 200"
+    )
+
+  def test_incorrect(self):
+    self.writeSurykatkaPromise({
+      'url': 'https://www.http2.com/',
+      'minimum-http-protocol': 'http4',
+    })
+    self.runAndAssertFailedMessage(
+      "https://www.http2.com/ : "
+      "http_query: ERROR minimum-http-protocol 'http4' is incorrect"
+    )
+
+  def test_http2(self):
+    self.writeSurykatkaPromise({
+      'url': 'https://www.http2.com/',
+      'minimum-http-protocol': 'http2',
+    })
+    self.runAndAssertPassedMessage(
+      "https://www.http2.com/ : "
+      "http_query: OK IP 127.0.0.1 status_code 200 "
+      "OK IP 127.0.0.1 HTTP/2"
+    )
+
+  def test_http2_http11(self):
+    self.writeSurykatkaPromise({
+      'url': 'https://www.http11.com/',
+      'minimum-http-protocol': 'http2',
+    })
+    self.runAndAssertFailedMessage(
+      "https://www.http11.com/ : "
+      "http_query: OK IP 127.0.0.1 status_code 200 "
+      "ERROR IP 127.0.0.1 HTTP/1.1 instead of HTTP/2"
+    )
+
+  def test_http2_old_surykatka(self):
+    self.writeSurykatkaPromise({
+      'url': 'https://www.oldsurykatka.com/',
+      'minimum-http-protocol': 'http2',
+    })
+    self.runAndAssertFailedMessage(
+      "https://www.oldsurykatka.com/ : "
+      "http_query: OK IP 127.0.0.1 status_code 200 "
+      "ERROR IP 127.0.0.1 no HTTP version, please update surykatka"
+    )
+
+  def test_http3(self):
+    self.writeSurykatkaPromise({
+      'url': 'https://www.http3.com/',
+      'minimum-http-protocol': 'http3',
+    })
+    self.runAndAssertPassedMessage(
+      "https://www.http3.com/ : "
+      "http_query: OK IP 127.0.0.1 status_code 200 "
+      "OK IP 127.0.0.1 HTTP/3 status_code 200 "
+      "OK IP 127.0.0.2 status_code 200 "
+      "OK IP 127.0.0.2 HTTP/3 status_code 200"
+    )
+
+  def test_http3_header_dict(self):
+    self.writeSurykatkaPromise({
+      'url': 'https://www.http3.com/',
+      'minimum-http-protocol': 'http3',
+      'http-header-dict': '{"Vary": "Accept-Encoding"}',
+    })
+    self.runAndAssertFailedMessage(
+      'https://www.http3.com/ : '
+      'http_query: OK IP 127.0.0.1 status_code 200 '
+      'OK IP 127.0.0.1 HTTP Header {"Vary": "Accept-Encoding"} '
+      'OK IP 127.0.0.1 HTTP/3 status_code 200 '
+      'OK IP 127.0.0.1 HTTP/3 HTTP Header {"Vary": "Accept-Encoding"} '
+      'OK IP 127.0.0.2 status_code 200 '
+      'OK IP 127.0.0.2 HTTP Header {"Vary": "Accept-Encoding"} '
+      'OK IP 127.0.0.2 HTTP/3 status_code 200 '
+      'ERROR IP 127.0.0.2 HTTP/3 HTTP Header {"Vary": "Accept-Encoding"} '
+      '!= {}'
+    )
+
+  def test_http3_error(self):
+    self.writeSurykatkaPromise({
+      'url': 'https://www.http3error.com/',
+      'minimum-http-protocol': 'http3',
+    })
+    self.runAndAssertFailedMessage(
+      "https://www.http3error.com/ : "
+      "http_query: OK IP 127.0.0.1 status_code 200 "
+      "ERROR IP 127.0.0.1 HTTP/3 status_code 523 (Connection error) != 200"
+    )
+
+  def test_http3_not_advertised(self):
+    self.writeSurykatkaPromise({
+      'url': 'https://www.http2.com/',
+      'minimum-http-protocol': 'http3',
+    })
+    self.runAndAssertFailedMessage(
+      "https://www.http2.com/ : "
+      "http_query: OK IP 127.0.0.1 status_code 200 "
+      "ERROR IP 127.0.0.1 HTTP/3 not advertised"
+    )
+
+  def test_http3_old_surykatka(self):
+    self.writeSurykatkaPromise({
+      'url': 'https://www.oldsurykatka.com/',
+      'minimum-http-protocol': 'http3',
+    })
+    self.runAndAssertFailedMessage(
+      "https://www.oldsurykatka.com/ : "
+      "http_query: OK IP 127.0.0.1 status_code 200 "
+      "ERROR IP 127.0.0.1 no HTTP version, please update surykatka"
+    )
+
+  def test_http3_elapsed_time(self):
+    self.writeSurykatkaPromise({
+      'url': 'https://www.http3.com/',
+      'minimum-http-protocol': 'http3',
+      'enabled-sense-list': 'elapsed_time',
+      'maximum-elapsed-time': '5',
+    })
+    self.runAndAssertFailedMessage(
+      "https://www.http3.com/ : "
+      "elapsed_time: OK IP 127.0.0.1 replied < 5.00s "
+      "OK IP 127.0.0.1 HTTP/3 replied < 5.00s "
+      "OK IP 127.0.0.2 replied < 5.00s "
+      "ERROR IP 127.0.0.2 HTTP/3 replied > 5.00s"
+    )
+
+  def test_http3_elapsed_time_failed(self):
+    self.writeSurykatkaPromise({
+      'url': 'https://www.http3error.com/',
+      'minimum-http-protocol': 'http3',
+      'enabled-sense-list': 'elapsed_time',
+      'maximum-elapsed-time': '5',
+    })
+    self.runAndAssertFailedMessage(
+      "https://www.http3error.com/ : "
+      "elapsed_time: OK IP 127.0.0.1 replied < 5.00s "
+      "ERROR IP 127.0.0.1 HTTP/3 failed to reply"
+    )
+
+  def test_http2_elapsed_time(self):
+    self.writeSurykatkaPromise({
+      'url': 'https://www.http3.com/',
+      'minimum-http-protocol': 'http2',
+      'enabled-sense-list': 'elapsed_time',
+      'maximum-elapsed-time': '5',
+    })
+    self.runAndAssertPassedMessage(
+      "https://www.http3.com/ : "
+      "elapsed_time: OK IP 127.0.0.1 replied < 5.00s "
+      "OK IP 127.0.0.2 replied < 5.00s"
+    )

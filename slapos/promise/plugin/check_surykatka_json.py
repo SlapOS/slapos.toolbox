@@ -20,6 +20,7 @@ class RunPromise(GenericPromise):
     '526': 'SSL Error',
 
   }
+  MINIMUM_HTTP_PROTOCOL_LIST = ['http1.1', 'http2', 'http3']
 
   def __init__(self, config):
     super(RunPromise, self).__init__(config)
@@ -157,8 +158,9 @@ class RunPromise(GenericPromise):
       return
 
     url = self.getConfig('url')
-    status_code = self.getConfig('status-code')
-    http_header_dict = json.loads(self.getConfig('http-header-dict', '{}'))
+    minimum_http_protocol = self.getMinimumHttpProtocol()
+    if minimum_http_protocol is None:
+      return
 
     entry_list = [q for q in self.surykatka_json[key] if q['url'] == url]
     if len(entry_list) == 0:
@@ -173,32 +175,61 @@ class RunPromise(GenericPromise):
       return
 
     for entry in sorted(entry_list, key=operator.itemgetter('ip')):
-      entry_status_code = str(entry['status_code'])
-      if entry_status_code != status_code:
-        status_code_explanation = self.EXTENDED_STATUS_CODE_MAPPING.get(
-          entry_status_code)
-        if status_code_explanation:
-          status_code_explanation = '%s (%s)' % (
-            entry_status_code, status_code_explanation)
-        else:
-          status_code_explanation = entry_status_code
+      ip = entry['ip']
+      self.checkHttpReply('IP %s' % (ip,), entry)
+      if minimum_http_protocol == 'http1.1':
+        continue
+      if 'http_version' not in entry:
         self.appendError(
-          'IP %s status_code %s != %s' % (
-            entry['ip'], status_code_explanation, status_code))
+          'IP %s no HTTP version, please update surykatka' % (ip,))
+      elif minimum_http_protocol == 'http2':
+        if entry['http_version'] in ('2', '3'):
+          self.appendOk('IP %s HTTP/%s' % (ip, entry['http_version']))
+        else:
+          self.appendError('IP %s HTTP/%s instead of HTTP/2' % (
+            ip, entry['http_version']))
+      elif entry['http3'] is None:
+        self.appendError('IP %s HTTP/3 not advertised' % (ip,))
+      else:
+        self.checkHttpReply('IP %s HTTP/3' % (ip,), entry['http3'])
+
+  def getMinimumHttpProtocol(self):
+    minimum_http_protocol = self.getConfig('minimum-http-protocol', 'http1.1')
+    if minimum_http_protocol not in self.MINIMUM_HTTP_PROTOCOL_LIST:
+      self.appendError(
+        'minimum-http-protocol %r is incorrect' % (minimum_http_protocol,))
+      return None
+    return minimum_http_protocol
+
+  def checkHttpReply(self, prefix, reply):
+    status_code = self.getConfig('status-code')
+    http_header_dict = json.loads(self.getConfig('http-header-dict', '{}'))
+    reply_status_code = str(reply['status_code'])
+    if reply_status_code != status_code:
+      status_code_explanation = self.EXTENDED_STATUS_CODE_MAPPING.get(
+        reply_status_code)
+      if status_code_explanation:
+        status_code_explanation = '%s (%s)' % (
+          reply_status_code, status_code_explanation)
+      else:
+        status_code_explanation = reply_status_code
+      self.appendError(
+        '%s status_code %s != %s' % (
+          prefix, status_code_explanation, status_code))
+    else:
+      self.appendOk(
+        '%s status_code %s' % (prefix, status_code))
+    if http_header_dict:
+      if http_header_dict != reply['http_header_dict']:
+        self.appendError(
+          '%s HTTP Header %s != %s' % (
+            prefix,
+            json.dumps(http_header_dict, sort_keys=True),
+            json.dumps(reply['http_header_dict'], sort_keys=True)))
       else:
         self.appendOk(
-          'IP %s status_code %s' % (entry['ip'], status_code))
-      if http_header_dict:
-        if http_header_dict != entry['http_header_dict']:
-          self.appendError(
-            'IP %s HTTP Header %s != %s' % (
-              entry['ip'],
-              json.dumps(http_header_dict, sort_keys=True),
-              json.dumps(entry['http_header_dict'], sort_keys=True)))
-        else:
-          self.appendOk(
-            'IP %s HTTP Header %s' % (
-              entry['ip'], json.dumps(http_header_dict, sort_keys=True)))
+          '%s HTTP Header %s' % (
+            prefix, json.dumps(http_header_dict, sort_keys=True)))
 
   def senseDnsQuery(self):
     key = 'dns_query'
@@ -367,6 +398,9 @@ class RunPromise(GenericPromise):
 
     url = self.getConfig('url')
     maximum_elapsed_time = self.getConfig('maximum-elapsed-time')
+    minimum_http_protocol = self.getMinimumHttpProtocol()
+    if minimum_http_protocol is None:
+      return
 
     entry_list = [
       q for q in self.surykatka_json[surykatka_key] if q['url'] == url]
@@ -383,25 +417,32 @@ class RunPromise(GenericPromise):
       return
     if maximum_elapsed_time:
       found = False
+      maximum_elapsed_time = float(maximum_elapsed_time)
       for entry in sorted(entry_list, key=operator.itemgetter('ip')):
         if 'total_seconds' in entry:
           found = True
-          maximum_elapsed_time = float(maximum_elapsed_time)
-          if entry['total_seconds'] == 0.:
-            self.appendError('IP %s failed to reply' % (entry['ip']))
-          elif entry['total_seconds'] > maximum_elapsed_time:
-            self.appendError(
-              'IP %s replied > %.2fs' %
-              (entry['ip'], maximum_elapsed_time))
-          else:
-            self.appendOk('IP %s replied < %.2fs' % (
-              entry['ip'], maximum_elapsed_time))
+          self.checkElapsedTime(
+            'IP %s' % (entry['ip'],), entry['total_seconds'],
+            maximum_elapsed_time)
+          if minimum_http_protocol == 'http3' and entry.get('http3'):
+            self.checkElapsedTime(
+              'IP %s HTTP/3' % (entry['ip'],),
+              entry['http3']['total_seconds'], maximum_elapsed_time)
       if not found:
         self.appendError(
           "No entry with total_seconds found. If the error persist, please "
           "update surykatka")
     else:
       self.appendOk("No check configured")
+
+  def checkElapsedTime(self, prefix, total_seconds, maximum_elapsed_time):
+    if total_seconds == 0.:
+      self.appendError('%s failed to reply' % (prefix,))
+    elif total_seconds > maximum_elapsed_time:
+      self.appendError(
+        '%s replied > %.2fs' % (prefix, maximum_elapsed_time))
+    else:
+      self.appendOk('%s replied < %.2fs' % (prefix, maximum_elapsed_time))
 
   def sense(self):
     """
