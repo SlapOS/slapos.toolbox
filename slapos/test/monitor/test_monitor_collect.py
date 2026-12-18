@@ -26,8 +26,11 @@
 ##############################################################################
 
 import unittest
+import contextlib
 import os
+import shutil
 import sqlite3
+import tempfile
 import time
 
 from ..promise import data
@@ -39,16 +42,17 @@ class TestMonitorCollect(unittest.TestCase):
 
   def setUp(self):
     self.status = "ok"
+    self.tmp_dir = tempfile.mkdtemp()
+    self.db_path = os.path.join(self.tmp_dir, 'collector.db')
 
     # populate db
-    self.conn = sqlite3.connect('/tmp/collector.db')
-    f = open(self.base_path+"/monitor_collect.sql")
-    sql = f.read()
-    self.conn.executescript(sql)
-    self.conn.close() 
+    with open(self.base_path+"/monitor_collect.sql") as f:
+      sql = f.read()
+    with contextlib.closing(sqlite3.connect(self.db_path)) as conn:
+      conn.executescript(sql)
 
     # inititalise
-    self.collector = ResourceCollect('/tmp/')
+    self.collector = ResourceCollect(self.db_path)
 
   def test_getPartitionUsedMemoryAverage(self):
     self.assertAlmostEqual(1195.492578125,
@@ -75,7 +79,7 @@ class TestMonitorCollect(unittest.TestCase):
     self.assertAlmostEqual(2822535483392.0, data[2]['io_rw_counter'])
 
   def tearDown(self):
-    os.remove("/tmp/collector.db") 
+    shutil.rmtree(self.tmp_dir)
 if __name__ == '__main__':
   unittest.main()
 
