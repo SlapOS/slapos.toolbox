@@ -33,6 +33,8 @@ import sqlite3
 import tempfile
 import time
 
+import psutil
+
 from ..promise import data
 from slapos.monitor.collect import ResourceCollect
 
@@ -71,6 +73,41 @@ class TestMonitorCollect(unittest.TestCase):
                                              min_time='00:01:00', max_time='00:13:00')
     self.assertAlmostEqual(1302.66, data[0]['cpu_time'])
     self.assertAlmostEqual(26825304064.0, data[0]['io_rw_counter'])
+
+  def test_getPartitionConsumption_with_zombie_process(self):
+    pid = os.fork()
+    if pid == 0:
+      os._exit(0)
+    try:
+      deadline = time.time() + 120
+      while psutil.Process(pid).status() != psutil.STATUS_ZOMBIE:
+        if time.time() > deadline:
+          self.fail("child process %s did not become a zombie" % pid)
+        time.sleep(0.01)
+
+      with contextlib.closing(sqlite3.connect(self.db_path)) as conn:
+        conn.execute(
+          'INSERT INTO "user" VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+          ('slapuser15', pid, '%s-zombie' % pid, 0.0, 0.0, 1.0,
+           0.0, 0.0, 0.0, 0.0, '2017-09-16', '00:05:00', 1))
+        conn.commit()
+
+      with self.assertLogs(level='WARNING') as logs:
+        data = self.collector.getPartitionConsumption(
+          'slapuser15', date_scope='2017-09-16',
+          min_time='00:01:00', max_time='00:13:00')
+
+      zombie_entry, = [entry for entry in data if entry['pid'] == pid]
+      self.assertIn('name', zombie_entry)
+      self.assertIn('user', zombie_entry)
+      self.assertIn('date', zombie_entry)
+      self.assertEqual('[%s] <defunct>' % zombie_entry['name'],
+                       zombie_entry['command'][0])
+      self.assertIn(
+        'zombie process found: pid=%s, name=%s' % (pid, zombie_entry['name']),
+        '\n'.join(logs.output))
+    finally:
+      os.waitpid(pid, 0)
 
   def test_getPartitionComsumptionStatus(self):
     data = self.collector.getPartitionComsumptionStatus('slapuser15', date_scope='2017-09-16',

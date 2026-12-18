@@ -36,6 +36,7 @@ import pwd
 import time
 import json
 import argparse
+import logging
 import psutil
 from time import strftime
 from datetime import datetime, timedelta
@@ -138,7 +139,13 @@ class ResourceCollect:
         pass
       else:
         resource_dict['name'] = pprocess.name()
-        resource_dict['command'] = pprocess.cmdline()
+        try:
+          resource_dict['command'] = pprocess.cmdline()
+        except psutil.ZombieProcess:
+          name = resource_dict.get('name') or 'unknown'
+          logging.warning(
+              "zombie process found: pid=%s, name=%s", pprocess.pid, name)
+          resource_dict['command'] = ['[%s] <defunct>' % name]
         resource_dict['user'] = pprocess.username()
         resource_dict['date'] = datetime.fromtimestamp(pprocess.create_time()).strftime("%Y-%m-%d %H:%M:%S")
       comsumption_list.append(resource_dict)
